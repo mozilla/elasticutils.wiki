@@ -1,0 +1,287 @@
+=====================
+ EEP1: Fixing queries
+=====================
+
+Status
+======
+
+:2013-03-18: Draft
+
+
+Summary
+=======
+
+1. it's hard to compose and operate on query things as units.
+
+2. it's impossible to build readable bool queries with 'must',
+   'should', and 'must not' boolean queries.
+   http://www.elasticsearch.org/guide/reference/query-dsl/bool-query.html
+
+3. because of the way we specify which query to use via field actions
+   and we use kwargs, then it's impossible to do arguments to queries.
+
+4. What happens when we chain two ``.query()`` functions?  If you
+   chain two ``.query()`` functions, then it puts them together into a
+   BoolQuery 'must'. That's probably fine, but we should document it.
+
+
+Problem examples
+================
+
+Example 1
+---------
+
+I want to do a match query on a bunch of fields and some startswith
+queries and they should be grouped in a 'should' bool query.
+
+::
+
+    querytext = 'some text the user wrote'
+
+    qs = S()
+
+    queries = {}
+    for fieldname in ['title', 'summary', 'description']:
+        queries['{}__match'.format(fieldname)] = querytext
+
+    queries['creatorname__startswith'] = querytext
+
+    qs = qs.query(or_=queries)
+
+
+So the good thing here is that I can incrementally compose things and
+it fits together, but the bad thing is that I've broken out of the
+metaphor with a different syntax which doesn't look particularly nice.
+
+Also, in terms of ES, wtf does ``or_`` mean here? If I read the code,
+it translates to "should", but that's:
+
+1. not obvious, and
+
+2. it's not quite the same thing since and/or/not imply boolean
+   algebra and must/should/must-not are not boolean algebra
+
+So I think that's both confusing and misleading.
+
+
+Example 2
+---------
+
+I want to do a query that elasticutils doesn't have an action for.
+
+You effectively can't! Haha!
+
+
+Example 3
+---------
+
+I want to do a match query and change the default behavior by passing
+fuzziness and operator values.
+
+You can't! Haha!
+
+
+Add a Q class and doing bool query things
+=========================================
+
+I think the first thing I want to do is add a Q class. Then we can
+more easily operate on query units.
+
+For example::
+
+    if some thing:
+        q = Q(foo__match='bar')
+    else:
+        q = Q(foo__match='bar', author__startswith='all')
+    s = S().query(q)
+
+
+Because queries don't have an and, or or not, it doesn't make sense to
+support ``__and__``, ``__or__`` and ``__not__`` operations like F
+has. So we won't do that.
+
+I think it makes sense to inherently support BoolQuery structures. I
+think it makes sense to do that with ``should_`` and ``must_`` and
+combine things in a sensible way.
+
+Example 1::
+
+    # This works currently.
+    s = S().query(foo__match='bar')
+
+    'query': {
+        'match': ...
+     }
+
+
+Example 2::
+
+    # This works currently.
+    s = S().query(foo__match='bar', another__startswith='all')
+
+    'query': {
+        'bool': {
+            'must': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+
+Example 3::
+
+    s = S().query(Q(foo__match='bar'))
+
+    'query': {
+        'match': ...
+    }
+
+
+Example 4::
+
+    s = S().query(Q(foo__match='bar'), Q(another__startswith='all'))
+
+    'query': {
+        'bool': {
+            'must': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+
+Example 5::
+
+    s = S().query(should_=[Q(foo__match='bar'), Q(another__startswith='all')])
+
+    'query': {
+        'bool': {
+            'should': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+
+Example 6::
+
+    s = S().query(should_=Q(foo__match='bar'))
+    ...
+    s = S().query(should_=Q(another__startswith='all'))    
+
+
+    # Those get combined into a single should clause
+    'query': {
+        'bool': {
+            'should': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+
+I think that both makes sense and is pretty straightforward. Basic
+rules are these:
+
+1. we have a Q which takes the same arguments as a ``.query()`` but
+   gives us a unit to operate on
+
+2. chaining ``.query()`` bits continues to connect them with a "must"
+   BoolQuery (we will document this)
+
+3. you can use ``must_`` and ``should_`` to specify whether bits are
+   must-have or should-have
+
+4. chaining ``must_`` and ``should_`` does the right thing
+
+5. we deprecate ``or_`` because it implies boolean algebra which this
+   is not
+
+That covers making queries easier to incrementally build and makes
+them more readable and less potentially surprising. It also brings it
+closer to the underlying ElasticSearch API so you don't need to do
+much to translate back and forth.
+
+
+Handling arguments
+==================
+
+This gets a little tricky since the API we're using is of the form::
+
+    field=value
+
+    field__action=value
+
+
+There's no room in there for arguments and since we're using kwargs
+for this, we can't easily specify arguments without causing name
+conflicts with fields.
+
+Additionally, when you do something like::
+
+    S().query(field1=value, field2=value)
+
+    Q(field1=value, field2=value)
+
+
+you're specifying two distinct queries that are connected with a
+"must" bool query and you want to specify arguments for those two
+things separately.
+
+Django-haystack does something like this::
+
+    qs S().query(fieldname=AltParser(...))
+
+
+but the AltParser arguments are backend-specific and breaks the
+metaphor.
+
+Here are some possible syntaxes::
+
+    # class as a key
+    Args('foo__match', fuzziness=0.5)='bar'
+
+    # class as a value
+    foo__match=Args('bar', fuzziness=0.5)
+
+    # function as a value
+    foo__match=args('bar', fuzziness=0.5)
+
+
+I think the value variations read better. Maybe instead of having a
+value which elasticutils will "put in the right place", we just have
+the user specify all the bits::
+
+    foo__match=Args(query='bar', fuzziness=0.5)
+
+    'query': {
+        'match': {
+            'foo': {
+                'query': 'bar',
+                'fuzziness': 0.5
+            }
+        }
+    }
+
+
+That has a minor problem in that this changes slightly between
+queries::
+
+    foo__term=Args(value='kimchy', boost=2.0)
+
+    'query': {
+        'term': {
+            'foo': {
+                'value': 'kimchy',
+                'boost': 2.0
+            }
+        }
+    }
+
+
+The developer would have to know it's "query" for match and "value"
+for term and other queries. That's kind of irritating.
