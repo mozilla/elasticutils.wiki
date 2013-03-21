@@ -252,10 +252,21 @@ Here are some possible syntaxes::
     foo__match=args('bar', fuzziness=0.5)
 
 
-I think the value variations read better. Maybe instead of having a
-value which elasticutils will "put in the right place", we just have
-the user specify all the bits::
+I think the value variations read better, so I'm inclined to go with that.
 
+Right now elasticutils "puts the value in the right place". What I mean by
+this is that the "right place" is different for different query types.
+For a Match Query, the key is ``query``. For a Term Query, the key is
+``value``.
+
+We could extend the args syntax so that if you pass it an arg, elasticutils
+"puts it in the right place" and if not, elasticutils expects you to have
+provided all the information.
+
+For example::
+
+    # These are equivalent in respects to the output:
+    foo__match=Args('bar', fuzziness=0.5)
     foo__match=Args(query='bar', fuzziness=0.5)
 
     'query': {
@@ -267,10 +278,8 @@ the user specify all the bits::
         }
     }
 
-
-That has a minor problem in that this changes slightly between
-queries::
-
+    # These are equivalent in respects to the output:
+    foo__term=Args('kimchy', boost=2.0)
     foo__term=Args(value='kimchy', boost=2.0)
 
     'query': {
@@ -283,5 +292,5 @@ queries::
     }
 
 
-The developer would have to know it's "query" for match and "value"
-for term and other queries. That's kind of irritating.
+This way if elasticutils is doing it wrong, the developer can
+trivially skip the "helpful" code.
