@@ -163,7 +163,7 @@ Some examples
 
 Example 1::
 
-    # This works currently.
+    # This works currently
     s = S().query(foo__match='bar')
 
     'query': {
@@ -171,9 +171,6 @@ Example 1::
      }
 
 
-Example 2::
-
-    # This works currently.
     s = S().query(foo__match='bar', another__startswith='all')
 
     'query': {
@@ -186,21 +183,7 @@ Example 2::
     }
 
 
-Example 3::
-
-    # This is equivalent to example 1, but uses a Q.
-    q = Q(foo__match='bar')
-    s = S().query(q)
-
-    'query': {
-        'match': ...
-    }
-
-
-Example 4::
-
-    # .query can take any number of Qs and joins them in a must by default.
-    s = S().query(Q(foo__match='bar'), Q(another__startswith='all'))
+    s = S().query(foo__match='bar').query(another__startswith='all')
 
     'query': {
         'bool': {
@@ -212,7 +195,46 @@ Example 4::
     }
 
 
-Example 5::
+Example 2::
+
+    # This is equivalent to example 1, but uses a Q.
+    q = Q(foo__match='bar')
+    s = S().query(q)
+
+    'query': {
+        'match': ...
+    }
+
+
+Example 3::
+
+    # .query can take any number of Qs and joins them in a must by default
+    s = S().query(Q(foo__match='bar'), Q(another__startswith='all'))
+
+    'query': {
+        'bool': {
+            'must': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+    # Similarly
+
+    s = S().query(Q(foo__match='bar')).query(Q(another__startswith='all'))
+
+    'query': {
+        'bool': {
+            'must': {
+                'match': ...,
+                'prefix': ...
+            }
+        }
+    }
+
+
+Example 4::
 
     # .query with the should flag.
     s = S().query(Q(foo__match='bar'), Q(another__startswith='all', should=True)
@@ -227,11 +249,11 @@ Example 5::
     }
 
 
-Example 6::
+Example 5::
 
     # chaining two .query with should flags
     s = S().query(Q(foo__match='bar'), should=True)
-    s = s.query((another__startswith='all'), should=True)
+    s = s.query(another__startswith='all', should=True)
 
 
     # Those get combined into a single should clause
@@ -244,6 +266,29 @@ Example 6::
         }
     }
 
+
+Example 6::
+
+    # More chaining and flags
+
+    # chaining two .query with should flags
+    s = S()
+    s = s.query(foo__match='bar', should=True)
+    s = s.query(another__startswith='all', must=True)
+    s = s.query(baz='bat', should=True)
+
+    # Those get combined into a single bool query
+    'query': {
+        'bool': {
+            'should': {
+                'match': ...,  # foo__match
+                'term': ...    # baz
+            },
+            'must': {
+                'prefix': ...  # another__startswith
+            }
+        }
+    }
 
 Example 7::
 
@@ -265,10 +310,10 @@ Example 7::
     'query': {
         'bool': {
             'should': {
-                'match': ...,  # title
-                'match': ...,  # summary
-                'match': ...,  # description
-                'prefix': ...  # creatorname
+                'match': ...,  # title__match
+                'match': ...,  # summary__match
+                'match': ...,  # description__match
+                'prefix': ...  # creatorname__startswith
             }
         }
     }
