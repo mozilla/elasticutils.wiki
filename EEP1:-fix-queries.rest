@@ -303,7 +303,7 @@ Example 7::
 
     queries['creatorname__startswith'] = querytext
 
-    qs = qs.query(**queries, should=True)
+    qs = qs.query(should=True, **queries)
 
 
     # Those get combined into a single should clause
