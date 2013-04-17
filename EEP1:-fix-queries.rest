@@ -5,24 +5,27 @@
 Status
 ======
 
+:2013-04-17: Big revision based on thoughts from Erik and Rob
 :2013-03-18: Draft
 
 
 Summary
 =======
 
-1. it's hard to compose and operate on query things as units.
+1. It's hard to compose and operate on queries as units.
 
-2. it's impossible to build readable bool queries with 'must',
-   'should', and 'must not' boolean queries.
+2. It's impossible to build readable and intuitive bool queries with
+   'must', 'should', and 'must not' boolean queries.
+
+   The current implementation of query has unintuitive behavior in regards
+   to bool queries. What happens when we chain two ``.query()`` functions?
+   If you chain two ``.query()`` functions, then it puts them together into
+   a BoolQuery 'must'.
+
    http://www.elasticsearch.org/guide/reference/query-dsl/bool-query.html
 
-3. because of the way we specify which query to use via field actions
+3. Because of the way we specify which query to use via field actions
    and we use kwargs, then it's impossible to do arguments to queries.
-
-4. What happens when we chain two ``.query()`` functions?  If you
-   chain two ``.query()`` functions, then it puts them together into a
-   BoolQuery 'must'. That's probably fine, but we should document it.
 
 
 Problem examples
@@ -49,7 +52,9 @@ queries and they should be grouped in a 'should' bool query.
     qs = qs.query(or_=queries)
 
 
-So the good thing here is that I can incrementally compose things and
+Both Kitsune and Zamboni do this but have far more than 3 fields involved.
+
+The good thing here is that I can incrementally compose things and
 it fits together, but the bad thing is that I've broken out of the
 metaphor with a different syntax which doesn't look particularly nice.
 
@@ -61,7 +66,7 @@ it translates to "should", but that's:
 2. it's not quite the same thing since and/or/not imply boolean
    algebra and must/should/must-not are not boolean algebra
 
-So I think that's both confusing and misleading.
+I think that's both confusing and misleading.
 
 
 Example 2
@@ -81,8 +86,11 @@ fuzziness and operator values.
 You can't! Haha!
 
 
+Talk about possibilities
+========================
+
 Add a Q class and doing bool query things
-=========================================
+-----------------------------------------
 
 I think the first thing I want to do is add a Q class. Then we can
 more easily operate on query units.
@@ -95,14 +103,63 @@ For example::
         q = Q(foo__match='bar', author__startswith='all')
     s = S().query(q)
 
+We could support ``__add__`` allowing you to join Q classes cumulatively::
 
-Because queries don't have an and, or or not, it doesn't make sense to
-support ``__and__``, ``__or__`` and ``__not__`` operations like F
-has. So we won't do that.
+    q = Q(foo__match='bar')
+    q += Q(author__startswith='all')
 
-I think it makes sense to inherently support BoolQuery structures. I
-think it makes sense to do that with ``should_`` and ``must_`` and
-combine things in a sensible way.
+This would be the same as::
+
+    q = Q(foo__match='bar', author__startswith='all')
+
+
+Unlike F, we won't support ``|``, ``~`` and ``&`` because queries don't
+involve those kinds of operations whereas filters do.
+
+
+Add ``should``, ``must`` and ``must_not`` special flags
+-------------------------------------------------------
+
+Add a "special flag" to query and Q that specifies how the queries are
+connected.
+
+For example::
+
+    q = Q(foo__match='bar', author__startswith='all', should=True)
+
+will create a bool query with a should clause that has the match and prefix
+queries.
+
+Example::
+
+    s = S().query(foo__match='bar', author__startswith='all', must=True)
+
+will create a bool query with a must clause that has the match and prefix
+queries.
+
+
+Reimplement process_query like process_filter
+---------------------------------------------
+
+process_filter now allows you to subclass S and add additional filter
+types and override the behavior of existing filter types by adding methods
+to your S subclass.
+
+Similarly, we'll do the same for process_queries. This would let you
+add new query types that ElasticUtils doesn't support and also override the
+behavior of existing query types. This would let you provide additional
+arguments, too.
+
+
+Add a query_raw
+---------------
+
+If the developer uses query_raw, then we ignore all the other query bits
+and just use that verbatim.
+
+
+Some examples
+=============
 
 Example 1::
 
@@ -131,7 +188,9 @@ Example 2::
 
 Example 3::
 
-    s = S().query(Q(foo__match='bar'))
+    # This is equivalent to example 1, but uses a Q.
+    q = Q(foo__match='bar')
+    s = S().query(q)
 
     'query': {
         'match': ...
@@ -140,6 +199,7 @@ Example 3::
 
 Example 4::
 
+    # .query can take any number of Qs and joins them in a must by default.
     s = S().query(Q(foo__match='bar'), Q(another__startswith='all'))
 
     'query': {
@@ -154,7 +214,8 @@ Example 4::
 
 Example 5::
 
-    s = S().query(should_=[Q(foo__match='bar'), Q(another__startswith='all')])
+    # .query with the should flag.
+    s = S().query(Q(foo__match='bar'), Q(another__startswith='all', should=True)
 
     'query': {
         'bool': {
@@ -168,9 +229,9 @@ Example 5::
 
 Example 6::
 
-    s = S().query(should_=Q(foo__match='bar'))
-    ...
-    s = S().query(should_=Q(another__startswith='all'))    
+    # chaining two .query with should flags
+    s = S().query(Q(foo__match='bar'), should=True)
+    s = s.query((another__startswith='all'), should=True)
 
 
     # Those get combined into a single should clause
@@ -184,113 +245,33 @@ Example 6::
     }
 
 
-I think that both makes sense and is pretty straightforward. Basic
-rules are these:
+Example 7::
 
-1. we have a Q which takes the same arguments as a ``.query()`` but
-   gives us a unit to operate on
+    # the example from the top re-written
+    querytext = 'some text the user wrote'
 
-2. chaining ``.query()`` bits continues to connect them with a "must"
-   BoolQuery (we will document this)
+    s = S()
+    queries = {}
 
-3. you can use ``must_`` and ``should_`` to specify whether bits are
-   must-have or should-have
+    for fieldname in ['title', 'summary', 'description']:
+        queries['{}__match'.format(fieldname)] = querytext
 
-4. chaining ``must_`` and ``should_`` does the right thing
+    queries['creatorname__startswith'] = querytext
 
-5. we deprecate ``or_`` because it implies boolean algebra which this
-   is not
-
-That covers making queries easier to incrementally build and makes
-them more readable and less potentially surprising. It also brings it
-closer to the underlying ElasticSearch API so you don't need to do
-much to translate back and forth.
+    qs = qs.query(**queries, should=True)
 
 
-Handling arguments
-==================
-
-This gets a little tricky since the API we're using is of the form::
-
-    field=value
-
-    field__action=value
-
-
-There's no room in there for arguments and since we're using kwargs
-for this, we can't easily specify arguments without causing name
-conflicts with fields.
-
-Additionally, when you do something like::
-
-    S().query(field1=value, field2=value)
-
-    Q(field1=value, field2=value)
-
-
-you're specifying two distinct queries that are connected with a
-"must" bool query and you want to specify arguments for those two
-things separately.
-
-Django-haystack does something like this::
-
-    qs S().query(fieldname=AltParser(...))
-
-
-but the AltParser arguments are backend-specific and breaks the
-metaphor.
-
-Here are some possible syntaxes::
-
-    # class as a key
-    Args('foo__match', fuzziness=0.5)='bar'
-
-    # class as a value
-    foo__match=Args('bar', fuzziness=0.5)
-
-    # function as a value
-    foo__match=args('bar', fuzziness=0.5)
-
-
-I think the value variations read better, so I'm inclined to go with that.
-
-Right now elasticutils "puts the value in the right place". What I mean by
-this is that the "right place" is different for different query types.
-For a Match Query, the key is ``query``. For a Term Query, the key is
-``value``.
-
-We could extend the args syntax so that if you pass it an arg, elasticutils
-"puts it in the right place" and if not, elasticutils expects you to have
-provided all the information.
-
-For example::
-
-    # These are equivalent in respects to the output:
-    foo__match=Args('bar', fuzziness=0.5)
-    foo__match=Args(query='bar', fuzziness=0.5)
-
+    # Those get combined into a single should clause
     'query': {
-        'match': {
-            'foo': {
-                'query': 'bar',
-                'fuzziness': 0.5
-            }
-        }
-    }
-
-    # These are equivalent in respects to the output:
-    foo__term=Args('kimchy', boost=2.0)
-    foo__term=Args(value='kimchy', boost=2.0)
-
-    'query': {
-        'term': {
-            'foo': {
-                'value': 'kimchy',
-                'boost': 2.0
+        'bool': {
+            'should': {
+                'match': ...,  # title
+                'match': ...,  # summary
+                'match': ...,  # description
+                'prefix': ...  # creatorname
             }
         }
     }
 
 
-This way if elasticutils is doing it wrong, the developer can
-trivially skip the "helpful" code.
+This supports most of the old behavior, but nixes the ``or_``.
